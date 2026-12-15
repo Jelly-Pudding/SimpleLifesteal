@@ -10,6 +10,7 @@ import org.bukkit.OfflinePlayer;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.UUID;
+import java.util.function.Consumer;
 
 public final class UnbanService {
 
@@ -20,6 +21,21 @@ public final class UnbanService {
     }
 
     private UnbanService() {}
+
+    // Reports the player's id on the server thread or null when nobody by that name has played here.
+    // A name the server has not seen lately is asked of Mojang and that is too slow for the server thread.
+    public static void resolve(SimpleLifesteal plugin, String playerName, Consumer<UUID> callback) {
+        if (playerName.startsWith(".")) {
+            PlayerUUIDUtil.fetchBedrockUUIDAsync(plugin, playerName, callback);
+            return;
+        }
+
+        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+            OfflinePlayer target = Bukkit.getOfflinePlayer(playerName);
+            UUID uuid = target.hasPlayedBefore() || target.isOnline() ? target.getUniqueId() : null;
+            Bukkit.getScheduler().runTask(plugin, () -> callback.accept(uuid));
+        });
+    }
 
     public static void unban(SimpleLifesteal plugin, String playerName, Callback callback) {
         if (playerName.startsWith(".")) {
@@ -44,10 +60,23 @@ public final class UnbanService {
         callback.done(target.getUniqueId(), removed);
     }
 
-    public static void removeGameBan(OfflinePlayer player) {
+    // True while the ban this plugin placed still stands. A /pardon lifts the ban and leaves the database record behind.
+    public static boolean isBanned(SimpleLifesteal plugin, OfflinePlayer player) {
+        return plugin.getDatabaseManager().isPlayerBannedByPlugin(player.getUniqueId()) && lifestealBan(plugin, player) != null;
+    }
+
+    // False when the player holds no ban from this plugin. A ban an admin placed stays.
+    public static boolean removeGameBan(SimpleLifesteal plugin, OfflinePlayer player) {
+        BanEntry<PlayerProfile> entry = lifestealBan(plugin, player);
+        if (entry == null) return false;
+        entry.remove();
+        return true;
+    }
+
+    private static BanEntry<PlayerProfile> lifestealBan(SimpleLifesteal plugin, OfflinePlayer player) {
         PlayerProfile profile = Bukkit.getServer().createProfile(player.getUniqueId(), player.getName());
         BanList<PlayerProfile> banList = Bukkit.getBanList(BanListType.PROFILE);
         BanEntry<PlayerProfile> entry = banList.getBanEntry(profile);
-        if (entry != null) entry.remove();
+        return entry != null && plugin.getName().equals(entry.getSource()) ? entry : null;
     }
 }

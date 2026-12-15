@@ -14,9 +14,7 @@ import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.block.Block;
-import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
-import org.bukkit.entity.Projectile;
 import org.bukkit.entity.Villager;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -57,6 +55,9 @@ public class PlayerListener implements Listener {
     public void onPlayerJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
         UUID playerUuid = player.getUniqueId();
+
+        // A player who can join is not banned. A /pardon leaves the record behind.
+        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> plugin.getDatabaseManager().removePluginBan(playerUuid));
 
         if (plugin.getGracePeriodManager() != null && plugin.getGracePeriodManager().handlePlayerJoin(player)) {
             return;
@@ -153,10 +154,6 @@ public class PlayerListener implements Listener {
             Component loggerDisplayName = PlayerNameUtil.getFormattedPlayerName(plugin.getChromaTagAPI(), combatLoggerUuid, loggerName);
 
             int originalLoggerHearts = playerDataManager.getPlayerHearts(combatLoggerUuid);
-            if (originalLoggerHearts == -1) {
-                plugin.getLogger().warning("Combat logger " + loggerName + " (UUID: " + combatLoggerUuid + ") not found in database during NPC kill processing.");
-                return; 
-            }
 
             boolean loggerInGracePeriod = plugin.getGracePeriodManager() != null &&
                 plugin.getGracePeriodManager().checkGracePeriodEligibility(combatLoggerUuid);
@@ -176,18 +173,11 @@ public class PlayerListener implements Listener {
             } else {
                 // Should never happen.
                 plugin.getLogger().warning("Combat logger " + loggerName + " already had 0 or fewer hearts (" + originalLoggerHearts + "). No action taken.");
+                return;
             }
 
-            Player killer = null;
-            Entity damager = event.getDamager();
-
-            if (damager instanceof Player) {
-                killer = (Player) damager;
-            } else if (damager instanceof Projectile projectile) {
-                if (projectile.getShooter() instanceof Player shooter) {
-                    killer = shooter;
-                }
-            }
+            // Also the player behind an arrow or a crystal or lit TNT.
+            Player killer = event.getDamageSource().getCausingEntity() instanceof Player player ? player : null;
 
             if (killer != null) {
                 if (!killer.getUniqueId().equals(combatLoggerUuid)) {
@@ -248,10 +238,6 @@ public class PlayerListener implements Listener {
             String loggerName = combatLogger.getName() != null ? combatLogger.getName() : combatLoggerUuid.toString();
 
             int originalLoggerHearts = playerDataManager.getPlayerHearts(combatLoggerUuid);
-            if (originalLoggerHearts == -1) {
-                plugin.getLogger().warning("Combat logger " + loggerName + " (UUID: " + combatLoggerUuid + ") not found in database during NPC death processing.");
-                return; 
-            }
 
             boolean loggerInGracePeriod = plugin.getGracePeriodManager() != null &&
                 plugin.getGracePeriodManager().checkGracePeriodEligibility(combatLoggerUuid);

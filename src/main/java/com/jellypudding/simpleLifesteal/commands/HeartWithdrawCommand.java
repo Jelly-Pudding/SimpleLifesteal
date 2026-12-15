@@ -72,7 +72,9 @@ public class HeartWithdrawCommand implements CommandExecutor {
         
         // Create heart item using the utility
         ItemStack heartItem = heartItemUtil.createHeartItem(heartsToWithdraw);
-        player.getInventory().addItem(heartItem);
+        for (ItemStack leftover : player.getInventory().addItem(heartItem).values()) {
+            player.getWorld().dropItemNaturally(player.getLocation(), leftover);
+        }
 
         // Send success message
         int newHeartCount = currentHearts - heartsToWithdraw;

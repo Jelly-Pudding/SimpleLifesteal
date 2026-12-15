@@ -17,6 +17,7 @@ public class PlayerDataManager {
     private final DatabaseManager databaseManager;
     // Cache: UUID -> current_hearts
     private final ConcurrentHashMap<UUID, Integer> heartCache;
+    private final Object saveLock = new Object();
 
     private final int startingHearts;
     private final int maxHearts;
@@ -51,15 +52,17 @@ public class PlayerDataManager {
 
             // Update cache and execute callback synchronously.
             Bukkit.getScheduler().runTask(plugin, () -> {
-                heartCache.put(uuid, finalHearts);
+                // A count already held here is newer than the one read from disk.
+                Integer held = heartCache.putIfAbsent(uuid, finalHearts);
+                int current = held != null ? held : finalHearts;
 
                 if (player != null && player.isOnline()) {
-                    updatePlayerMaxHealth(player, finalHearts);
+                    updatePlayerMaxHealth(player, current);
                 }
 
                 // Execute the original callback if provided.
                 if (callback != null) {
-                    callback.accept(finalHearts);
+                    callback.accept(current);
                 }
             });
         });
@@ -67,12 +70,16 @@ public class PlayerDataManager {
 
     public void savePlayerData(UUID uuid, boolean removeFromCache) {
         if (heartCache.containsKey(uuid)) {
-            int hearts = heartCache.get(uuid);
-            // Save to database asynchronously.
+            // Saves can run out of order. Each writes the count as it stands when its turn comes.
             Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-                databaseManager.setPlayerHearts(uuid, hearts);
-                if (removeFromCache) {
-                    heartCache.remove(uuid);
+                synchronized (saveLock) {
+                    Integer hearts = heartCache.get(uuid);
+                    if (hearts != null) {
+                        databaseManager.setPlayerHearts(uuid, hearts);
+                    }
+                    if (removeFromCache) {
+                        heartCache.remove(uuid);
+                    }
                 }
             });
         } else {

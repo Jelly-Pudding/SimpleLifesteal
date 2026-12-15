@@ -32,6 +32,9 @@ public class ShrineManager {
     private BukkitTask expiryTask;
     private final Random random = new Random();
 
+    // Blocks the shrine's explosion can reach from its centre.
+    private static final int BLAST_REACH = 6;
+
     private Runnable onShrineRemoved;
 
     public ShrineManager(SimpleLifesteal plugin) {
@@ -52,6 +55,8 @@ public class ShrineManager {
         int delayMinutes = minMinutes + random.nextInt(maxMinutes - minMinutes);
         long delayTicks = delayMinutes * 60L * 20L;
 
+        // A forced spawn would otherwise leave the old timer running beside the new one.
+        if (spawnTask != null) spawnTask.cancel();
         spawnTask = Bukkit.getScheduler().runTaskLater(plugin, this::spawnShrine, delayTicks);
         plugin.getLogger().info("Next Blood Shrine will appear in " + delayMinutes + " minutes.");
     }
@@ -99,8 +104,8 @@ public class ShrineManager {
 
         double angle = random.nextDouble() * 2 * Math.PI;
         double r     = random.nextDouble() * radius;
-        int x = (int) Math.round(r * Math.cos(angle));
-        int z = (int) Math.round(r * Math.sin(angle));
+        int x = awayFromChunkEdge((int) Math.round(r * Math.cos(angle)));
+        int z = awayFromChunkEdge((int) Math.round(r * Math.sin(angle)));
 
         // getChunkAtAsync returns a CompletableFuture whose callback runs on the main thread
         // once the chunk is fully loaded/generated — no blocking.
@@ -122,21 +127,37 @@ public class ShrineManager {
                 return;
             }
 
-            // Need 4 clear blocks above for the shrine structure
-            for (int dy = 1; dy <= 4; dy++) {
-                Material above = world.getBlockAt(x, surfaceY + dy, z).getType();
-                if (above != Material.AIR && above != Material.CAVE_AIR) {
-                    findValidLocationAsync(world, radius, attempt + 1, callback);
-                    return;
-                }
+            if (!isClear(world, x, surfaceY + 1, z)) {
+                findValidLocationAsync(world, radius, attempt + 1, callback);
+                return;
             }
 
             callback.accept(new Location(world, x, surfaceY + 1, z));
         });
     }
 
+    // The shrine fills three by three blocks and stands four high. It must not take the place of anything built.
+    private static boolean isClear(World world, int cx, int baseY, int cz) {
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dy = 0; dy < 4; dy++) {
+                    if (!world.getBlockAt(cx + dx, baseY + dy, cz + dz).isReplaceable()) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    // The shrine is three blocks wide. Kept off the edge it stands in the one chunk the search loads.
+    private static int awayFromChunkEdge(int coordinate) {
+        return (coordinate & ~15) + Math.clamp(coordinate & 15, 1, 14);
+    }
+
     /** Called on the main thread once a valid spawn location has been found. */
     private void finishSpawn(Location spawnLoc) {
+        // Two searches can run at once. The first to finish builds the shrine.
+        if (activeShrine != null) return;
+
         int costMin   = plugin.getConfig().getInt("shrine.hearts-cost-min", 5);
         int costMax   = plugin.getConfig().getInt("shrine.hearts-cost-max", 100);
         int unbanMin  = plugin.getConfig().getInt("shrine.unbans-min", 1);
@@ -247,8 +268,11 @@ public class ShrineManager {
         Location explosionCenter = activeShrine.getCenter().add(0, 2, 0);
         demolishBlocks();
 
-        explosionCenter.getWorld().strikeLightningEffect(explosionCenter);
-        explosionCenter.getWorld().createExplosion(explosionCenter, 3.0f, false, false);
+        // An explosion loads every chunk it reaches on the server thread. Where those are not loaded nobody is there to see it.
+        if (isLoadedAround(explosionCenter)) {
+            explosionCenter.getWorld().strikeLightningEffect(explosionCenter);
+            explosionCenter.getWorld().createExplosion(explosionCenter, 3.0f, false, false);
+        }
 
         Bukkit.broadcast(Component.text()
                 .append(Component.text("The ", NamedTextColor.DARK_GRAY))
@@ -269,6 +293,16 @@ public class ShrineManager {
         }
 
         scheduleNextSpawn();
+    }
+
+    private static boolean isLoadedAround(Location center) {
+        World world = center.getWorld();
+        int x = center.getBlockX();
+        int z = center.getBlockZ();
+        return world.isChunkLoaded((x - BLAST_REACH) >> 4, (z - BLAST_REACH) >> 4)
+                && world.isChunkLoaded((x + BLAST_REACH) >> 4, (z - BLAST_REACH) >> 4)
+                && world.isChunkLoaded((x - BLAST_REACH) >> 4, (z + BLAST_REACH) >> 4)
+                && world.isChunkLoaded((x + BLAST_REACH) >> 4, (z + BLAST_REACH) >> 4);
     }
 
     private void demolishBlocks() {
@@ -294,100 +328,107 @@ public class ShrineManager {
     }
 
     public void performUnban(Player performer, String targetName) {
-        if (activeShrine == null) {
-            performer.sendMessage(Component.text("There is no active Blood Shrine.", NamedTextColor.RED));
-            return;
-        }
-
-        double useRadius = plugin.getConfig().getDouble("shrine.use-radius", 10);
-        if (!activeShrine.isNearby(performer.getLocation(), useRadius)) {
-            performer.sendMessage(Component.text("You need to be closer to the Blood Shrine.", NamedTextColor.RED));
-            return;
-        }
-
-        // Check heart items in inventory before the (potentially async) lookup
-        int cost = activeShrine.getHeartsCost();
-        int itemCount = countHeartItems(performer.getInventory());
-        if (itemCount < cost) {
-            performer.sendMessage(Component.text("You need " + cost + " heart" + (cost == 1 ? "" : "s")
-                    + " in your inventory. You have " + itemCount + ".", NamedTextColor.RED));
-            return;
-        }
+        if (!canPay(performer)) return;
 
         if (targetName.startsWith(".")) {
             performer.sendMessage(Component.text("Looking up Bedrock player...", NamedTextColor.GRAY));
         }
 
-        UnbanService.unban(plugin, targetName, (uuid, unbanned) -> {
-            // Always process the result on the main thread (the lookup may be async for Bedrock players)
-            Bukkit.getScheduler().runTask(plugin, () -> {
-                if (activeShrine == null) {
-                    performer.sendMessage(Component.text("The Blood Shrine has disappeared.", NamedTextColor.RED));
-                    return;
-                }
+        UnbanService.resolve(plugin, targetName, uuid -> {
+            // The lookup took time. A player who left in that time is not the one in the world now.
+            if (Bukkit.getPlayer(performer.getUniqueId()) != performer) return;
 
-                if (uuid == null) {
-                    performer.sendMessage(Component.text("Player '" + targetName + "' not found.", NamedTextColor.RED));
-                    return;
-                }
+            if (activeShrine == null) {
+                performer.sendMessage(Component.text("The Blood Shrine has disappeared.", NamedTextColor.RED));
+                return;
+            }
 
-                OfflinePlayer targetOffline = Bukkit.getOfflinePlayer(uuid);
-                String resolvedName = targetOffline.getName() != null ? targetOffline.getName() : targetName;
-                Component targetComponent = PlayerNameUtil.getFormattedPlayerName(plugin.getChromaTagAPI(), uuid, resolvedName);
+            if (uuid == null) {
+                performer.sendMessage(Component.text("Player '" + targetName + "' not found.", NamedTextColor.RED));
+                return;
+            }
 
-                if (!unbanned) {
-                    performer.sendMessage(Component.text()
-                            .append(targetComponent)
-                            .append(Component.text(" is not banned by the Lifesteal system.", NamedTextColor.RED))
-                            .build());
-                    return;
-                }
+            // The hearts are counted again here and taken in the same step as the ban.
+            if (!canPay(performer)) return;
 
-                // Consume heart items from inventory
-                removeHeartItems(performer.getInventory(), cost);
+            OfflinePlayer targetOffline = Bukkit.getOfflinePlayer(uuid);
+            String resolvedName = targetOffline.getName() != null ? targetOffline.getName() : targetName;
+            Component targetComponent = PlayerNameUtil.getFormattedPlayerName(plugin.getChromaTagAPI(), uuid, resolvedName);
 
-                activeShrine.decrementUnbans();
-
-                plugin.getLogger().info(performer.getName() + " used the Blood Shrine to unban " + resolvedName
-                        + " (UUID: " + uuid + "), sacrificing " + cost + " heart(s).");
-
-                plugin.getDatabaseManager().recordShrineUnban(
-                        uuid, resolvedName,
-                        performer.getUniqueId(), performer.getName()
-                );
-
+            if (!plugin.getDatabaseManager().removePluginBan(uuid) || !UnbanService.removeGameBan(plugin, targetOffline)) {
                 performer.sendMessage(Component.text()
-                        .append(Component.text("You sacrificed " + cost + " heart" + (cost == 1 ? "" : "s") + " to free ", NamedTextColor.DARK_GRAY))
                         .append(targetComponent)
+                        .append(Component.text(" is not banned by the Lifesteal system.", NamedTextColor.RED))
                         .build());
+                return;
+            }
 
-                UnbanService.removeGameBan(targetOffline);
+            int cost = activeShrine.getHeartsCost();
+            removeHeartItems(performer.getInventory(), cost);
 
-                Bukkit.broadcast(Component.text()
-                        .append(performer.displayName())
-                        .append(Component.text(" sacrificed " + cost + " heart" + (cost == 1 ? "" : "s") + " at the ", NamedTextColor.DARK_GRAY))
-                        .append(Component.text("Blood Shrine", NamedTextColor.DARK_RED, TextDecoration.BOLD))
-                        .append(Component.text(" to free ", NamedTextColor.DARK_GRAY))
-                        .append(targetComponent)
-                        .build());
+            activeShrine.decrementUnbans();
 
-                if (plugin.isDiscordRelayAPIReady()) {
-                    try {
-                        com.jellypudding.discordRelay.DiscordRelayAPI.sendFormattedMessage(
-                                "Blood Shrine Unban",
-                                performer.getName() + " sacrificed " + cost + " heart" + (cost == 1 ? "" : "s") + " at the Blood Shrine to unban " + resolvedName + ".",
-                                new Color(139, 0, 0)
-                        );
-                    } catch (Exception e) {
-                        plugin.getLogger().log(Level.WARNING, "Failed to send Blood Shrine unban Discord notification.", e);
-                    }
+            plugin.getLogger().info(performer.getName() + " used the Blood Shrine to unban " + resolvedName
+                    + " (UUID: " + uuid + "), sacrificing " + cost + " heart(s).");
+
+            plugin.getDatabaseManager().recordShrineUnban(
+                    uuid, resolvedName,
+                    performer.getUniqueId(), performer.getName()
+            );
+
+            performer.sendMessage(Component.text()
+                    .append(Component.text("You sacrificed " + cost + " heart" + (cost == 1 ? "" : "s") + " to free ", NamedTextColor.DARK_GRAY))
+                    .append(targetComponent)
+                    .build());
+
+            Bukkit.broadcast(Component.text()
+                    .append(performer.displayName())
+                    .append(Component.text(" sacrificed " + cost + " heart" + (cost == 1 ? "" : "s") + " at the ", NamedTextColor.DARK_GRAY))
+                    .append(Component.text("Blood Shrine", NamedTextColor.DARK_RED, TextDecoration.BOLD))
+                    .append(Component.text(" to free ", NamedTextColor.DARK_GRAY))
+                    .append(targetComponent)
+                    .build());
+
+            if (plugin.isDiscordRelayAPIReady()) {
+                try {
+                    com.jellypudding.discordRelay.DiscordRelayAPI.sendFormattedMessage(
+                            "Blood Shrine Unban",
+                            performer.getName() + " sacrificed " + cost + " heart" + (cost == 1 ? "" : "s") + " at the Blood Shrine to unban " + resolvedName + ".",
+                            new Color(139, 0, 0)
+                    );
+                } catch (Exception e) {
+                    plugin.getLogger().log(Level.WARNING, "Failed to send Blood Shrine unban Discord notification.", e);
                 }
+            }
 
-                if (activeShrine.isExhausted()) {
-                    detonateShrine();
-                }
-            });
+            if (activeShrine.isExhausted()) {
+                detonateShrine();
+            }
         });
+    }
+
+    // Tells the player what is missing. True when a shrine is up and the player stands at it with the price in hand.
+    private boolean canPay(Player performer) {
+        if (activeShrine == null) {
+            performer.sendMessage(Component.text("There is no active Blood Shrine.", NamedTextColor.RED));
+            return false;
+        }
+
+        double useRadius = plugin.getConfig().getDouble("shrine.use-radius", 10);
+        if (!activeShrine.isNearby(performer.getLocation(), useRadius)) {
+            performer.sendMessage(Component.text("You need to be closer to the Blood Shrine.", NamedTextColor.RED));
+            return false;
+        }
+
+        int cost = activeShrine.getHeartsCost();
+        int itemCount = countHeartItems(performer.getInventory());
+        if (itemCount < cost) {
+            performer.sendMessage(Component.text("You need " + cost + " heart" + (cost == 1 ? "" : "s")
+                    + " in your inventory. You have " + itemCount + ".", NamedTextColor.RED));
+            return false;
+        }
+
+        return true;
     }
 
     private int countHeartItems(Inventory inv) {

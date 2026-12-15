@@ -1,7 +1,6 @@
 package com.jellypudding.simpleLifesteal.commands;
 
 import com.jellypudding.simpleLifesteal.SimpleLifesteal;
-import com.jellypudding.simpleLifesteal.database.DatabaseManager;
 import com.jellypudding.simpleLifesteal.utils.BanCheckResult;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -12,17 +11,16 @@ import org.bukkit.OfflinePlayer;
 import org.bukkit.Bukkit;
 import org.jetbrains.annotations.NotNull;
 import com.jellypudding.simpleLifesteal.utils.PlayerUUIDUtil;
+import com.jellypudding.simpleLifesteal.utils.UnbanService;
 
 
 public class IsBannedCommand implements CommandExecutor {
 
     private final SimpleLifesteal plugin;
-    private final DatabaseManager databaseManager;
     private final String bedrockPrefix = ".";
 
     public IsBannedCommand(SimpleLifesteal plugin) {
         this.plugin = plugin;
-        this.databaseManager = plugin.getDatabaseManager();
     }
 
     @Override
@@ -39,7 +37,7 @@ public class IsBannedCommand implements CommandExecutor {
             PlayerUUIDUtil.fetchBedrockUUIDAsync(plugin, playerName, uuid -> {
                 String status;
                 if (uuid != null) {
-                    boolean banned = databaseManager.isPlayerBannedByPlugin(uuid);
+                    boolean banned = UnbanService.isBanned(plugin, Bukkit.getOfflinePlayer(uuid));
                     status = banned ? "BANNED" : "NOT_BANNED";
                 } else {
                     status = "ERROR";
@@ -61,7 +59,7 @@ public class IsBannedCommand implements CommandExecutor {
             return true;
         }
 
-        boolean bannedByPluginDB = databaseManager.isPlayerBannedByPlugin(targetPlayer.getUniqueId());
+        boolean bannedByPluginDB = UnbanService.isBanned(plugin, targetPlayer);
         if (bannedByPluginDB) {
             sender.sendMessage(Component.text(playerName, NamedTextColor.YELLOW)
                .append(Component.text(" is banned.", NamedTextColor.RED)));

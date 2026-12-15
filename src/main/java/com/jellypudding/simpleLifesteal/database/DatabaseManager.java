@@ -137,7 +137,8 @@ public class DatabaseManager {
                     }
                 }
             } catch (SQLException e) {
-                plugin.getLogger().log(Level.SEVERE, "Could not retrieve hearts for UUID: " + uuid, e);
+                // Reported as no row a failed read would reset the player to the starting hearts.
+                throw new IllegalStateException("Could not retrieve hearts for UUID: " + uuid, e);
             }
         }
         return -1;
@@ -177,7 +178,8 @@ public class DatabaseManager {
                     }
                 }
             } catch (SQLException e) {
-                plugin.getLogger().log(Level.SEVERE, "Could not retrieve max hearts for UUID: " + uuid, e);
+                // Reported as no limit a failed read would cut the player down to the global maximum.
+                throw new IllegalStateException("Could not retrieve max hearts for UUID: " + uuid, e);
             }
         }
         return null;
