@@ -80,8 +80,8 @@ public class ShrineManager {
 
         int radius = plugin.getConfig().getInt("shrine.spawn-radius", 4500);
 
-        // Load candidate chunks asynchronously so the main thread is never blocked waiting
-        // for chunk generation or disk reads.
+        // Candidate chunks load asynchronously. The main thread never waits for chunk
+        // generation or disk reads.
         findValidLocationAsync(world, radius, 0, spawnLoc -> {
             if (spawnLoc == null) {
                 plugin.getLogger().warning("Could not find a valid Blood Shrine location after 30 attempts. Retrying in 5 minutes.");
@@ -93,7 +93,7 @@ public class ShrineManager {
     }
 
     /**
-     * Recursively searches for a valid shrine location, loading each candidate chunk
+     * Recursively searches for a valid shrine location and loads each candidate chunk
      * asynchronously. The callback is always called on the main thread.
      */
     private void findValidLocationAsync(World world, int radius, int attempt, Consumer<Location> callback) {

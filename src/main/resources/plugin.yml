@@ -1,7 +1,7 @@
 name: SimpleLifesteal
 version: '${version}'
 main: com.jellypudding.simpleLifesteal.SimpleLifesteal
-api-version: '26.4'
+api-version: '26.4.1'
 description: "Simple Lifesteal plugin"
 author: AlphaAlex115
 website: www.minecraftoffline.net

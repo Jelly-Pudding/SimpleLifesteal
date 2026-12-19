@@ -63,7 +63,7 @@ public class ShrineCommand implements CommandExecutor, TabCompleter {
         }
 
         String targetName = args[1];
-        // Minecraft names: 1-25 chars, alphanumeric + underscore; Bedrock names are prefixed with '.'
+        // A Minecraft name is 1-25 letters or digits or underscores. A Bedrock name starts with '.'
         if (!targetName.matches("\\.?[a-zA-Z0-9_]{1,25}")) {
             player.sendMessage(Component.text("Invalid player name.", NamedTextColor.RED));
             return;

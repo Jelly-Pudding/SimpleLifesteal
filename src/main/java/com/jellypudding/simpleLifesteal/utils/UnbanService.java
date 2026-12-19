@@ -73,10 +73,15 @@ public final class UnbanService {
         return true;
     }
 
+    // The profile an offline player hands out has no name in it. A ban made with that one shows a blank
+    // in /banlist.
+    public static PlayerProfile namedProfile(OfflinePlayer player) {
+        return Bukkit.getServer().createProfile(player.getUniqueId(), player.getName());
+    }
+
     private static BanEntry<PlayerProfile> lifestealBan(SimpleLifesteal plugin, OfflinePlayer player) {
-        PlayerProfile profile = Bukkit.getServer().createProfile(player.getUniqueId(), player.getName());
         BanList<PlayerProfile> banList = Bukkit.getBanList(BanListType.PROFILE);
-        BanEntry<PlayerProfile> entry = banList.getBanEntry(profile);
+        BanEntry<PlayerProfile> entry = banList.getBanEntry(namedProfile(player));
         return entry != null && plugin.getName().equals(entry.getSource()) ? entry : null;
     }
 }

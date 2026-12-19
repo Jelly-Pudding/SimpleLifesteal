@@ -188,7 +188,7 @@ public class PlayerDataManager {
      *
      * @param playerUuid The UUID of the player.
      * @param amount The number of hearts to add.
-     * @return true if hearts were successfully added, false otherwise (invalid amount or player already at max hearts).
+     * @return true if hearts were added. false for an invalid amount or a player already at max hearts.
      */
     public boolean givePlayerHearts(UUID playerUuid, int amount) {
         if (amount <= 0) {

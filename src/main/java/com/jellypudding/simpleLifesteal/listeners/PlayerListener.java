@@ -4,6 +4,8 @@ import com.jellypudding.simpleLifesteal.SimpleLifesteal;
 import com.jellypudding.simpleLifesteal.managers.PlayerDataManager;
 import com.jellypudding.simpleLifesteal.utils.HeartItemUtil;
 import com.jellypudding.simpleLifesteal.utils.PlayerNameUtil;
+import com.jellypudding.simpleLifesteal.utils.UnbanService;
+import io.papermc.paper.ban.BanListType;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
@@ -89,15 +91,12 @@ public class PlayerListener implements Listener {
     public void onPlayerDeath(PlayerDeathEvent event) {
         Player victim = event.getEntity();
         Player killer = victim.getKiller();
+        boolean killed = killer != null && !killer.equals(victim);
 
-        boolean victimInGracePeriod = plugin.isPlayerInGracePeriod(victim.getUniqueId());
-        boolean killerInGracePeriod = killer != null && plugin.isPlayerInGracePeriod(killer.getUniqueId());
-
-        if (victimInGracePeriod) {
+        if (plugin.isPlayerInGracePeriod(victim.getUniqueId())) {
             victim.sendMessage(Component.text("Grace period protected you from losing a heart!", NamedTextColor.GREEN));
-            if (killer != null && !killer.equals(victim)) {
-                killer.sendMessage(victim.displayName()
-                    .append(Component.text(" is in their grace period. No heart stolen.", NamedTextColor.GRAY)));
+            if (killed) {
+                killer.sendMessage(noHeartStolen(victim.displayName()));
             }
             return;
         }
@@ -113,157 +112,116 @@ public class PlayerListener implements Listener {
             banPlayer(victim);
         }
 
-        if (killer != null && !killer.equals(victim)) {
-            if (killerInGracePeriod) {
-                killer.sendMessage(Component.text("You are in your grace period. No heart gained.", NamedTextColor.GRAY));
-            } else {
-                int killerCurrentHearts = playerDataManager.getPlayerHearts(killer.getUniqueId());
-                int killerMaxHearts = plugin.getPlayerMaxHearts(killer.getUniqueId());
-
-                if (killerCurrentHearts >= killerMaxHearts) {
-                    boolean dropped = giveOrDropHeartItem(killer);
-                    killer.sendMessage(Component.text("You stole a heart, but your hearts are full! A heart item was "
-                            + (dropped ? "dropped at your feet" : "added to your inventory") + ".", NamedTextColor.GREEN));
-                } else {
-                    playerDataManager.addHearts(killer.getUniqueId(), 1);
-                    int killerNewHearts = playerDataManager.getPlayerHearts(killer.getUniqueId());
-                    killer.sendMessage(Component.text("You stole a heart! You now have ", NamedTextColor.GREEN)
-                            .append(Component.text(killerNewHearts, NamedTextColor.RED))
-                            .append(Component.text((killerNewHearts == 1 ? " heart." : " hearts."), NamedTextColor.GREEN)));
-                }
-            }
+        if (killed) {
+            giveStolenHeart(killer, Component.text("You stole a heart, but your hearts are full!", NamedTextColor.GREEN),
+                    Component.text("You stole a heart!", NamedTextColor.GREEN));
         }
     }
 
+    // BattleLock takes its NPC out of the world on the blow that would kill it. No death follows.
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onNpcDamageByPlayer(EntityDamageByEntityEvent event) {
         if (!(event.getEntity() instanceof Villager npc) || event.getFinalDamage() < npc.getHealth()) {
             return;
         }
 
-        // Check if this is a BattleLock combat log NPC
-        if (!npc.getPersistentDataContainer().has(battleLockKey, PersistentDataType.STRING)) {
-            return;
-        }
-
-        String playerUuidString = npc.getPersistentDataContainer().get(battleLockKey, PersistentDataType.STRING);
-        try {
-            UUID combatLoggerUuid = UUID.fromString(playerUuidString);
-            OfflinePlayer combatLogger = Bukkit.getOfflinePlayer(combatLoggerUuid);
-            String loggerName = combatLogger.getName() != null ? combatLogger.getName() : combatLoggerUuid.toString();
-            Component loggerDisplayName = PlayerNameUtil.getFormattedPlayerName(plugin.getChromaTagAPI(), combatLoggerUuid, loggerName);
-
-            int originalLoggerHearts = playerDataManager.getPlayerHearts(combatLoggerUuid);
-
-            boolean loggerInGracePeriod = plugin.getGracePeriodManager() != null &&
-                plugin.getGracePeriodManager().checkGracePeriodEligibility(combatLoggerUuid);
-
-            if (originalLoggerHearts > 0 && !loggerInGracePeriod) {
-                int newLoggerHearts = Math.max(0, originalLoggerHearts - 1);
-                playerDataManager.removeHearts(combatLoggerUuid, 1);
-
-                if (newLoggerHearts <= 0) {
-                    if (combatLogger != null) {
-                        plugin.getLogger().info("Combat logger " + loggerName + " reached 0 hearts. Banning...");
-                        banOfflinePlayer(combatLogger, npc.getLocation());
-                    }
-                }
-            } else if (loggerInGracePeriod) {
-                plugin.getLogger().info("Combat logger " + loggerName + " is in grace period. No heart lost.");
-            } else {
-                // Should never happen.
-                plugin.getLogger().warning("Combat logger " + loggerName + " already had 0 or fewer hearts (" + originalLoggerHearts + "). No action taken.");
-                return;
-            }
-
-            // Also the player behind an arrow or a crystal or lit TNT.
-            Player killer = event.getDamageSource().getCausingEntity() instanceof Player player ? player : null;
-
-            if (killer != null) {
-                if (!killer.getUniqueId().equals(combatLoggerUuid)) {
-                    boolean killerInGracePeriod = plugin.isPlayerInGracePeriod(killer.getUniqueId());
-
-                    if (loggerInGracePeriod) {
-                        killer.sendMessage(loggerDisplayName
-                            .append(Component.text(" is in their grace period. No heart stolen.", NamedTextColor.GRAY)));
-                    } else if (killerInGracePeriod) {
-                        killer.sendMessage(Component.text("You are in your grace period. No heart gained.", NamedTextColor.GRAY));
-                    } else {
-                        int killerCurrentHearts = playerDataManager.getPlayerHearts(killer.getUniqueId());
-                        int killerMaxHearts = plugin.getPlayerMaxHearts(killer.getUniqueId());
-
-                        if (killerCurrentHearts >= killerMaxHearts) {
-                            boolean dropped = giveOrDropHeartItem(killer);
-                            killer.sendMessage(Component.text("You killed ", NamedTextColor.GREEN)
-                                    .append(loggerDisplayName)
-                                    .append(Component.text("'s combat logged NPC, but your hearts are full! A heart item was "
-                                            + (dropped ? "dropped at your feet" : "added to your inventory") + ".", NamedTextColor.GREEN)));
-                        } else {
-                            playerDataManager.addHearts(killer.getUniqueId(), 1);
-                            int killerNewHearts = playerDataManager.getPlayerHearts(killer.getUniqueId());
-                            killer.sendMessage(Component.text("You killed ", NamedTextColor.GREEN)
-                                    .append(loggerDisplayName)
-                                    .append(Component.text("'s combat logged NPC and stole a heart! You now have ", NamedTextColor.GREEN))
-                                    .append(Component.text(killerNewHearts, NamedTextColor.RED))
-                                    .append(Component.text((killerNewHearts == 1 ? " heart." : " hearts."), NamedTextColor.GREEN)));
-                        }
-                    }
-                } else {
-                     plugin.getLogger().warning("Killer was the same as the combat logger. No heart added.");
-                }
-            }
-
-        } catch (IllegalArgumentException e) {
-            plugin.getLogger().log(Level.SEVERE, "Error parsing BattleLock NPC UUID from damage event: " + playerUuidString, e);
-        } catch (Exception e) {
-            plugin.getLogger().log(Level.SEVERE, "An unexpected error occurred processing BattleLock NPC death from damage event: " + playerUuidString, e);
-        }
+        // Also the player behind an arrow or a crystal or lit TNT.
+        Player killer = event.getDamageSource().getCausingEntity() instanceof Player player ? player : null;
+        settleCombatLog(npc, killer, false);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onNpcDeath(EntityDeathEvent event) {
-        if (!(event.getEntity() instanceof Villager npc)) {
-            return;
+        if (event.getEntity() instanceof Villager npc) {
+            settleCombatLog(npc, null, true);
         }
+    }
 
-        // Check if this is a BattleLock combat log NPC
+    // A combat logger pays a heart when their NPC goes. A player who killed it takes that heart.
+    private void settleCombatLog(Villager npc, Player killer, boolean environmental) {
         if (!npc.getPersistentDataContainer().has(battleLockKey, PersistentDataType.STRING)) {
             return;
         }
 
         String playerUuidString = npc.getPersistentDataContainer().get(battleLockKey, PersistentDataType.STRING);
+        String event = environmental ? "death" : "damage";
         try {
             UUID combatLoggerUuid = UUID.fromString(playerUuidString);
             OfflinePlayer combatLogger = Bukkit.getOfflinePlayer(combatLoggerUuid);
             String loggerName = combatLogger.getName() != null ? combatLogger.getName() : combatLoggerUuid.toString();
 
-            int originalLoggerHearts = playerDataManager.getPlayerHearts(combatLoggerUuid);
+            int loggerHearts = playerDataManager.getPlayerHearts(combatLoggerUuid);
 
             boolean loggerInGracePeriod = plugin.getGracePeriodManager() != null &&
                 plugin.getGracePeriodManager().checkGracePeriodEligibility(combatLoggerUuid);
 
-            if (originalLoggerHearts > 0 && !loggerInGracePeriod) {
-                int newLoggerHearts = Math.max(0, originalLoggerHearts - 1);
+            if (loggerInGracePeriod) {
+                plugin.getLogger().info("Combat logger " + loggerName + " is in grace period. No heart lost"
+                        + (environmental ? " from environmental NPC death." : "."));
+            } else if (loggerHearts <= 0) {
+                // Should never happen.
+                plugin.getLogger().warning("Combat logger " + loggerName + " already had 0 or fewer hearts (" + loggerHearts + "). No action taken.");
+                return;
+            } else {
                 playerDataManager.removeHearts(combatLoggerUuid, 1);
 
-                plugin.getLogger().info("Combat logger " + loggerName + " lost a heart due to environmental NPC death. Hearts: " + originalLoggerHearts + " -> " + newLoggerHearts);
-
-                if (newLoggerHearts <= 0) {
-                    if (combatLogger != null) {
-                        plugin.getLogger().info("Combat logger " + loggerName + " reached 0 hearts from environmental death. Banning...");
-                        banOfflinePlayer(combatLogger, npc.getLocation());
-                    }
+                if (environmental) {
+                    plugin.getLogger().info("Combat logger " + loggerName + " lost a heart due to environmental NPC death. Hearts: " + loggerHearts + " -> " + (loggerHearts - 1));
                 }
-            } else if (loggerInGracePeriod) {
-                plugin.getLogger().info("Combat logger " + loggerName + " is in grace period. No heart lost from environmental NPC death.");
-            } else {
-                plugin.getLogger().warning("Combat logger " + loggerName + " already had 0 or fewer hearts (" + originalLoggerHearts + "). No action taken.");
+                if (loggerHearts == 1) {
+                    plugin.getLogger().info("Combat logger " + loggerName + " reached 0 hearts"
+                            + (environmental ? " from environmental death" : "") + ". Banning...");
+                    banOfflinePlayer(combatLogger, npc.getLocation());
+                }
             }
 
+            if (killer == null) {
+                return;
+            }
+            if (killer.getUniqueId().equals(combatLoggerUuid)) {
+                plugin.getLogger().warning("Killer was the same as the combat logger. No heart added.");
+                return;
+            }
+
+            Component loggerDisplayName = PlayerNameUtil.getFormattedPlayerName(plugin.getChromaTagAPI(), combatLoggerUuid, loggerName);
+            if (loggerInGracePeriod) {
+                killer.sendMessage(noHeartStolen(loggerDisplayName));
+                return;
+            }
+
+            Component kill = Component.text("You killed ", NamedTextColor.GREEN)
+                    .append(loggerDisplayName)
+                    .append(Component.text("'s combat logged NPC", NamedTextColor.GREEN));
+            giveStolenHeart(killer, kill.append(Component.text(", but your hearts are full!", NamedTextColor.GREEN)),
+                    kill.append(Component.text(" and stole a heart!", NamedTextColor.GREEN)));
+
         } catch (IllegalArgumentException e) {
-            plugin.getLogger().log(Level.SEVERE, "Error parsing BattleLock NPC UUID from death event: " + playerUuidString, e);
+            plugin.getLogger().log(Level.SEVERE, "Error parsing BattleLock NPC UUID from " + event + " event: " + playerUuidString, e);
         } catch (Exception e) {
-            plugin.getLogger().log(Level.SEVERE, "An unexpected error occurred processing BattleLock NPC death from death event: " + playerUuidString, e);
+            plugin.getLogger().log(Level.SEVERE, "An unexpected error occurred processing BattleLock NPC death from " + event + " event: " + playerUuidString, e);
+        }
+    }
+
+    private static Component noHeartStolen(Component victimName) {
+        return victimName.append(Component.text(" is in their grace period. No heart stolen.", NamedTextColor.GRAY));
+    }
+
+    // Each line opens with what the killer did. A killer with full hearts gets the heart as an item.
+    private void giveStolenHeart(Player killer, Component full, Component gained) {
+        UUID killerUuid = killer.getUniqueId();
+
+        if (plugin.isPlayerInGracePeriod(killerUuid)) {
+            killer.sendMessage(Component.text("You are in your grace period. No heart gained.", NamedTextColor.GRAY));
+        } else if (playerDataManager.getPlayerHearts(killerUuid) >= plugin.getPlayerMaxHearts(killerUuid)) {
+            boolean dropped = giveOrDropHeartItem(killer);
+            killer.sendMessage(full.append(Component.text(" A heart item was "
+                    + (dropped ? "dropped at your feet" : "added to your inventory") + ".", NamedTextColor.GREEN)));
+        } else {
+            playerDataManager.addHearts(killerUuid, 1);
+            int killerNewHearts = playerDataManager.getPlayerHearts(killerUuid);
+            killer.sendMessage(gained.append(Component.text(" You now have ", NamedTextColor.GREEN))
+                    .append(Component.text(killerNewHearts, NamedTextColor.RED))
+                    .append(Component.text((killerNewHearts == 1 ? " heart." : " hearts."), NamedTextColor.GREEN)));
         }
     }
 
@@ -277,7 +235,7 @@ public class PlayerListener implements Listener {
             return;
         }
 
-        // If right-clicking on a block with interactions, don't consume the heart
+        // A right click on a block that can be used does not consume the heart.
         if (action == Action.RIGHT_CLICK_BLOCK) {
             Block clickedBlock = event.getClickedBlock();
             if (clickedBlock != null && hasBlockInteraction(clickedBlock.getType())) {
@@ -397,9 +355,7 @@ public class PlayerListener implements Listener {
     private void banPlayer(Player player) {
         String playerName = player.getName();
         UUID playerUUID = player.getUniqueId();
-        String rawBanMessage = plugin.getBanMessage();
-        Component componentMessage = LegacyComponentSerializer.legacyAmpersand().deserialize(rawBanMessage);
-        String finalBanMessage = LegacyComponentSerializer.legacySection().serialize(componentMessage);
+        String finalBanMessage = banMessage();
         String banSource = plugin.getName();
 
         Location playerLocation = player.getLocation();
@@ -410,31 +366,14 @@ public class PlayerListener implements Listener {
             plugin.getDatabaseManager().addPluginBan(playerUUID, finalBanMessage);
             plugin.getLogger().info("Banned player " + playerName + " (" + playerUUID + ") for running out of hearts.");
 
-            int banCount = plugin.getDatabaseManager().getTotalHeartBans();
-            Component broadcastMessage = player.displayName()
-                    .append(Component.text(" ran out of hearts and was banned! ", NamedTextColor.GRAY))
-                    .append(Component.text("(", NamedTextColor.DARK_GRAY))
-                    .append(Component.text("Total bans: ", NamedTextColor.GRAY))
-                    .append(Component.text(banCount, NamedTextColor.RED, TextDecoration.BOLD))
-                    .append(Component.text(")", NamedTextColor.DARK_GRAY));
-            Bukkit.broadcast(broadcastMessage);
-
-            if (plugin.isDiscordRelayAPIReady()) {
-                com.jellypudding.discordRelay.DiscordRelayAPI.sendFormattedMessage(
-                    "Lifesteal Ban",
-                    playerName + " ran out of hearts and was banned! (Total bans: " + banCount + ")",
-                    Color.RED
-                );
-            }
+            announceBan(player.displayName(), playerName, "ran out of hearts and was banned!");
         });
     }
 
     private void banOfflinePlayer(OfflinePlayer player, Location lightningLocation) {
         UUID playerUUID = player.getUniqueId();
         String playerName = player.getName() != null ? player.getName() : playerUUID.toString();
-        String rawBanMessage = plugin.getBanMessage();
-        Component componentMessage = LegacyComponentSerializer.legacyAmpersand().deserialize(rawBanMessage);
-        String finalBanMessage = LegacyComponentSerializer.legacySection().serialize(componentMessage);
+        String finalBanMessage = banMessage();
         String banSource = plugin.getName();
 
         if (lightningLocation != null) {
@@ -442,27 +381,35 @@ public class PlayerListener implements Listener {
         }
 
         Bukkit.getScheduler().runTask(plugin, () -> {
-            player.ban(finalBanMessage, (Date) null, banSource);
+            Bukkit.getBanList(BanListType.PROFILE).addBan(UnbanService.namedProfile(player), finalBanMessage, (Date) null, banSource);
             plugin.getDatabaseManager().addPluginBan(playerUUID, finalBanMessage);
             plugin.getLogger().info("Banned offline player " + playerName + " (" + playerUUID + ") for running out of hearts.");
 
-            int banCount = plugin.getDatabaseManager().getTotalHeartBans();
-            Component playerDisplayName = PlayerNameUtil.getFormattedPlayerName(plugin.getChromaTagAPI(), playerUUID, playerName);
-            Component broadcastMessage = playerDisplayName
-                    .append(Component.text(" ran out of hearts and was banned (whilst offline)! ", NamedTextColor.GRAY))
-                    .append(Component.text("(", NamedTextColor.DARK_GRAY))
-                    .append(Component.text("Total bans: ", NamedTextColor.GRAY))
-                    .append(Component.text(banCount, NamedTextColor.RED, TextDecoration.BOLD))
-                    .append(Component.text(")", NamedTextColor.DARK_GRAY));
-            Bukkit.broadcast(broadcastMessage);
-
-            if (plugin.isDiscordRelayAPIReady()) {
-                com.jellypudding.discordRelay.DiscordRelayAPI.sendFormattedMessage(
-                    "Lifesteal Ban",
-                    playerName + " ran out of hearts and was banned (whilst offline)! (Total bans: " + banCount + ")",
-                    Color.RED
-                );
-            }
+            announceBan(PlayerNameUtil.getFormattedPlayerName(plugin.getChromaTagAPI(), playerUUID, playerName), playerName,
+                    "ran out of hearts and was banned (whilst offline)!");
         });
+    }
+
+    private String banMessage() {
+        Component message = LegacyComponentSerializer.legacyAmpersand().deserialize(plugin.getBanMessage());
+        return LegacyComponentSerializer.legacySection().serialize(message);
+    }
+
+    private void announceBan(Component displayName, String playerName, String event) {
+        int banCount = plugin.getDatabaseManager().getTotalHeartBans();
+        Bukkit.broadcast(displayName
+                .append(Component.text(" " + event + " ", NamedTextColor.GRAY))
+                .append(Component.text("(", NamedTextColor.DARK_GRAY))
+                .append(Component.text("Total bans: ", NamedTextColor.GRAY))
+                .append(Component.text(banCount, NamedTextColor.RED, TextDecoration.BOLD))
+                .append(Component.text(")", NamedTextColor.DARK_GRAY)));
+
+        if (plugin.isDiscordRelayAPIReady()) {
+            com.jellypudding.discordRelay.DiscordRelayAPI.sendFormattedMessage(
+                "Lifesteal Ban",
+                playerName + " " + event + " (Total bans: " + banCount + ")",
+                Color.RED
+            );
+        }
     }
 }

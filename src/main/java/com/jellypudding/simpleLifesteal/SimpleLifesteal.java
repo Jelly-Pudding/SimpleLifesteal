@@ -235,7 +235,7 @@ public final class SimpleLifesteal extends JavaPlugin {
      *
      * @param playerUuid The UUID of the player.
      * @param amount The number of hearts to add (must be positive).
-     * @return true if hearts were successfully added, false otherwise (invalid amount or player already at max hearts).
+     * @return true if hearts were added. false for an invalid amount or a player already at max hearts.
      */
     public boolean addHearts(UUID playerUuid, int amount) {
         if (playerDataManager == null) {
@@ -249,7 +249,7 @@ public final class SimpleLifesteal extends JavaPlugin {
      * API method to get a player's current heart count.
      *
      * @param playerUuid The UUID of the player.
-     * @return The player's current heart count, or starting hearts if player not found.
+     * @return The player's current heart count. Starting hearts if the player is not found.
      */
     public int getPlayerHearts(UUID playerUuid) {
         if (playerDataManager == null) {
@@ -261,7 +261,7 @@ public final class SimpleLifesteal extends JavaPlugin {
 
     /**
      * API method to get a player's maximum heart limit.
-     * Returns the individual player's limit if set, otherwise the global maximum.
+     * Returns the individual player's limit if set and the global maximum otherwise.
      *
      * @param playerUuid The UUID of the player.
      * @return The player's maximum heart limit.
@@ -280,7 +280,7 @@ public final class SimpleLifesteal extends JavaPlugin {
      *
      * @param playerUuid The UUID of the player.
      * @param maxHearts The new maximum heart limit (must be at least 1).
-     * @return true if the limit was successfully set, false otherwise.
+     * @return true if the limit was set.
      */
     public boolean setPlayerMaxHearts(UUID playerUuid, int maxHearts) {
         if (playerDataManager == null) {
@@ -300,7 +300,7 @@ public final class SimpleLifesteal extends JavaPlugin {
      *
      * @param playerUuid The UUID of the player.
      * @param amount The amount to increase the limit by (must be positive).
-     * @return true if the limit was successfully increased, false otherwise.
+     * @return true if the limit was increased.
      */
     public boolean increasePlayerMaxHearts(UUID playerUuid, int amount) {
         if (playerDataManager == null) {
